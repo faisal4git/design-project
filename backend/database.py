@@ -17,7 +17,7 @@ class Database:
         self.templates = None
     
     def initialize(self):
-        \"\"\"Initialize database connection\"\"\"
+        """Initialize database connection"""
         self.client = AsyncIOMotorClient(os.environ.get('MONGO_URL'))
         self.db = self.client[os.environ.get('DB_NAME', 'buildflow')]
         self.projects = self.db.projects

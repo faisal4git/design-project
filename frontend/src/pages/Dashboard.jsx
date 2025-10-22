@@ -1,19 +1,123 @@
-import React, { useState } from 'react';
+import React, { useState, useEffect } from 'react';
 import { Link } from 'react-router-dom';
 import { Button } from '../components/ui/button';
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '../components/ui/card';
 import { Input } from '../components/ui/input';
 import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle, DialogTrigger } from '../components/ui/dialog';
-import { Plus, Sparkles, Clock, Search, Grid, List } from 'lucide-react';
-import { mockProjects, mockTemplates } from '../mock';
+import { Plus, Sparkles, Clock, Search, Grid, List, Loader2 } from 'lucide-react';
+import { projectsAPI, templatesAPI } from '../services/api';
+import { useToast } from '../hooks/use-toast';
 
 const Dashboard = () => {
-  const [projects] = useState(mockProjects);
+  const [projects, setProjects] = useState([]);
+  const [templates, setTemplates] = useState([]);
   const [viewMode, setViewMode] = useState('grid');
   const [searchTerm, setSearchTerm] = useState('');
   const [showNewProject, setShowNewProject] = useState(false);
   const [projectName, setProjectName] = useState('');
   const [projectDescription, setProjectDescription] = useState('');
+  const [loading, setLoading] = useState(true);
+  const [creating, setCreating] = useState(false);
+  const { toast } = useToast();
+
+  useEffect(() => {
+    loadProjects();
+    loadTemplates();
+  }, []);
+
+  const loadProjects = async () => {
+    try {
+      setLoading(true);
+      const data = await projectsAPI.getAll();
+      setProjects(data);
+    } catch (error) {
+      console.error('Error loading projects:', error);
+      toast({
+        title: 'Error',
+        description: 'Failed to load projects',
+        variant: 'destructive',
+      });
+    } finally {
+      setLoading(false);
+    }
+  };
+
+  const loadTemplates = async () => {
+    try {
+      const data = await templatesAPI.getAll();
+      setTemplates(data);
+    } catch (error) {
+      console.error('Error loading templates:', error);
+    }
+  };
+
+  const handleCreateProject = async () => {
+    if (!projectName.trim()) {
+      toast({
+        title: 'Error',
+        description: 'Please enter a project name',
+        variant: 'destructive',
+      });
+      return;
+    }
+
+    try {
+      setCreating(true);
+      const newProject = await projectsAPI.create({
+        name: projectName,
+        description: projectDescription,
+      });
+      
+      setProjects([newProject, ...projects]);
+      setShowNewProject(false);
+      setProjectName('');
+      setProjectDescription('');
+      
+      toast({
+        title: 'Success',
+        description: 'Project created successfully',
+      });
+      
+      // Navigate to editor
+      window.location.href = `/editor/${newProject.id}`;
+    } catch (error) {
+      console.error('Error creating project:', error);
+      toast({
+        title: 'Error',
+        description: 'Failed to create project',
+        variant: 'destructive',
+      });
+    } finally {
+      setCreating(false);
+    }
+  };
+
+  const handleCreateFromTemplate = async (templateId) => {
+    try {
+      setCreating(true);
+      const newProject = await projectsAPI.create({
+        name: `New Project from Template`,
+        description: 'Created from template',
+        template_id: templateId,
+      });
+      
+      toast({
+        title: 'Success',
+        description: 'Project created from template',
+      });
+      
+      window.location.href = `/editor/${newProject.id}`;
+    } catch (error) {
+      console.error('Error creating project:', error);
+      toast({
+        title: 'Error',
+        description: 'Failed to create project',
+        variant: 'destructive',
+      });
+    } finally {
+      setCreating(false);
+    }
+  };
 
   const filteredProjects = projects.filter(project =>
     project.name.toLowerCase().includes(searchTerm.toLowerCase()) ||
@@ -72,34 +176,46 @@ const Dashboard = () => {
                         className="bg-slate-800 border-slate-700 text-white"
                       />
                     </div>
-                    <div className="pt-4">
-                      <p className="text-sm text-gray-400 mb-3">Or start with a template:</p>
-                      <div className="grid grid-cols-2 gap-3">
-                        {mockTemplates.map(template => (
-                          <Link
-                            key={template.id}
-                            to={`/editor/new?template=${template.id}`}
-                            className="group"
-                          >
-                            <div className="border border-slate-700 rounded-lg overflow-hidden hover:border-emerald-500 transition-all">
-                              <img
-                                src={template.thumbnail}
-                                alt={template.name}
-                                className="w-full h-24 object-cover"
-                              />
-                              <div className="p-3 bg-slate-800">
-                                <p className="text-sm font-medium text-white">{template.name}</p>
+                    {templates.length > 0 && (
+                      <div className="pt-4">
+                        <p className="text-sm text-gray-400 mb-3">Or start with a template:</p>
+                        <div className="grid grid-cols-2 gap-3">
+                          {templates.map(template => (
+                            <button
+                              key={template.id}
+                              onClick={() => handleCreateFromTemplate(template.id)}
+                              disabled={creating}
+                              className="group"
+                            >
+                              <div className="border border-slate-700 rounded-lg overflow-hidden hover:border-emerald-500 transition-all">
+                                <img
+                                  src={template.thumbnail}
+                                  alt={template.name}
+                                  className="w-full h-24 object-cover"
+                                />
+                                <div className="p-3 bg-slate-800">
+                                  <p className="text-sm font-medium text-white">{template.name}</p>
+                                </div>
                               </div>
-                            </div>
-                          </Link>
-                        ))}
+                            </button>
+                          ))}
+                        </div>
                       </div>
-                    </div>
-                    <Link to="/editor/new">
-                      <Button className="w-full bg-emerald-500 hover:bg-emerald-600 text-white">
-                        Create Blank Project
-                      </Button>
-                    </Link>
+                    )}
+                    <Button 
+                      onClick={handleCreateProject}
+                      disabled={creating}
+                      className="w-full bg-emerald-500 hover:bg-emerald-600 text-white"
+                    >
+                      {creating ? (
+                        <>
+                          <Loader2 className="mr-2 h-4 w-4 animate-spin" />
+                          Creating...
+                        </>
+                      ) : (
+                        'Create Blank Project'
+                      )}
+                    </Button>
                   </div>
                 </DialogContent>
               </Dialog>
@@ -148,38 +264,55 @@ const Dashboard = () => {
         </div>
 
         {/* Projects Grid */}
-        <div className={viewMode === 'grid' ? 'grid md:grid-cols-2 lg:grid-cols-3 gap-6' : 'space-y-4'}>
-          {filteredProjects.map(project => (
-            <Link key={project.id} to={`/editor/${project.id}`}>
-              <Card className="bg-slate-800/50 border-slate-700/50 hover:border-emerald-500/50 transition-all group">
-                <div className="relative overflow-hidden rounded-t-lg">
-                  <img
-                    src={project.thumbnail}
-                    alt={project.name}
-                    className="w-full h-48 object-cover group-hover:scale-105 transition-transform duration-300"
-                  />
-                  <div className="absolute inset-0 bg-gradient-to-t from-slate-900 to-transparent opacity-60"></div>
-                </div>
-                <CardHeader>
-                  <CardTitle className="text-white">{project.name}</CardTitle>
-                  <CardDescription className="text-gray-400">
-                    {project.description}
-                  </CardDescription>
-                </CardHeader>
-                <CardContent>
-                  <div className="flex items-center text-sm text-gray-400">
-                    <Clock className="h-4 w-4 mr-2" />
-                    Updated {formatDate(project.updated_at)}
+        {loading ? (
+          <div className="flex items-center justify-center py-20">
+            <Loader2 className="h-8 w-8 animate-spin text-emerald-400" />
+          </div>
+        ) : (
+          <div className={viewMode === 'grid' ? 'grid md:grid-cols-2 lg:grid-cols-3 gap-6' : 'space-y-4'}>
+            {filteredProjects.map(project => (
+              <Link key={project.id} to={`/editor/${project.id}`}>
+                <Card className="bg-slate-800/50 border-slate-700/50 hover:border-emerald-500/50 transition-all group">
+                  <div className="relative overflow-hidden rounded-t-lg">
+                    <img
+                      src={project.thumbnail}
+                      alt={project.name}
+                      className="w-full h-48 object-cover group-hover:scale-105 transition-transform duration-300"
+                    />
+                    <div className="absolute inset-0 bg-gradient-to-t from-slate-900 to-transparent opacity-60"></div>
                   </div>
-                </CardContent>
-              </Card>
-            </Link>
-          ))}
-        </div>
+                  <CardHeader>
+                    <CardTitle className="text-white">{project.name}</CardTitle>
+                    <CardDescription className="text-gray-400">
+                      {project.description || 'No description'}
+                    </CardDescription>
+                  </CardHeader>
+                  <CardContent>
+                    <div className="flex items-center text-sm text-gray-400">
+                      <Clock className="h-4 w-4 mr-2" />
+                      Updated {formatDate(project.updated_at)}
+                    </div>
+                  </CardContent>
+                </Card>
+              </Link>
+            ))}
+          </div>
+        )}
 
-        {filteredProjects.length === 0 && (
+        {!loading && filteredProjects.length === 0 && (
           <div className="text-center py-20">
-            <p className="text-gray-400 text-lg">No projects found</p>
+            <p className="text-gray-400 text-lg mb-4">
+              {searchTerm ? 'No projects found' : 'No projects yet'}
+            </p>
+            {!searchTerm && (
+              <Button 
+                onClick={() => setShowNewProject(true)}
+                className="bg-emerald-500 hover:bg-emerald-600 text-white"
+              >
+                <Plus className="mr-2 h-4 w-4" />
+                Create Your First Project
+              </Button>
+            )}
           </div>
         )}
       </main>

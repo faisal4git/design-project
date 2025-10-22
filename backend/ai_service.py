@@ -1,8 +1,6 @@
 import os
 from typing import Optional, List, Dict
 import ollama
-from langchain.prompts import ChatPromptTemplate
-from langchain.schema import HumanMessage, AIMessage, SystemMessage
 import logging
 
 logger = logging.getLogger(__name__)

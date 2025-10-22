@@ -10,8 +10,16 @@ logger = logging.getLogger(__name__)
 
 class Database:
     def __init__(self):
-        self.client = AsyncIOMotorClient(os.environ['MONGO_URL'])
-        self.db = self.client[os.environ['DB_NAME']]
+        self.client = None
+        self.db = None
+        self.projects = None
+        self.conversations = None
+        self.templates = None
+    
+    def initialize(self):
+        \"\"\"Initialize database connection\"\"\"
+        self.client = AsyncIOMotorClient(os.environ.get('MONGO_URL'))
+        self.db = self.client[os.environ.get('DB_NAME', 'buildflow')]
         self.projects = self.db.projects
         self.conversations = self.db.conversations
         self.templates = self.db.templates

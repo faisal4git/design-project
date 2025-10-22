@@ -1,81 +1,29 @@
-from fastapi import FastAPI, APIRouter
+from fastapi import FastAPI, APIRouter, HTTPException
 from dotenv import load_dotenv
 from starlette.middleware.cors import CORSMiddleware
-from motor.motor_asyncio import AsyncIOMotorClient
 import os
 import logging
 from pathlib import Path
-from pydantic import BaseModel, Field, ConfigDict
 from typing import List
-import uuid
-from datetime import datetime, timezone
+
+from models import (
+    Project, ProjectCreate, ProjectUpdate,
+    Conversation, Message,
+    ChatRequest, ChatResponse,
+    Template, CodeGenerateRequest
+)
+from database import database
+from ai_service import ai_service
 
 
 ROOT_DIR = Path(__file__).parent
 load_dotenv(ROOT_DIR / '.env')
 
-# MongoDB connection
-mongo_url = os.environ['MONGO_URL']
-client = AsyncIOMotorClient(mongo_url)
-db = client[os.environ['DB_NAME']]
-
 # Create the main app without a prefix
-app = FastAPI()
+app = FastAPI(title="BuildFlow API", version="1.0.0")
 
 # Create a router with the /api prefix
 api_router = APIRouter(prefix="/api")
-
-
-# Define Models
-class StatusCheck(BaseModel):
-    model_config = ConfigDict(extra="ignore")  # Ignore MongoDB's _id field
-    
-    id: str = Field(default_factory=lambda: str(uuid.uuid4()))
-    client_name: str
-    timestamp: datetime = Field(default_factory=lambda: datetime.now(timezone.utc))
-
-class StatusCheckCreate(BaseModel):
-    client_name: str
-
-# Add your routes to the router instead of directly to app
-@api_router.get("/")
-async def root():
-    return {"message": "Hello World"}
-
-@api_router.post("/status", response_model=StatusCheck)
-async def create_status_check(input: StatusCheckCreate):
-    status_dict = input.model_dump()
-    status_obj = StatusCheck(**status_dict)
-    
-    # Convert to dict and serialize datetime to ISO string for MongoDB
-    doc = status_obj.model_dump()
-    doc['timestamp'] = doc['timestamp'].isoformat()
-    
-    _ = await db.status_checks.insert_one(doc)
-    return status_obj
-
-@api_router.get("/status", response_model=List[StatusCheck])
-async def get_status_checks():
-    # Exclude MongoDB's _id field from the query results
-    status_checks = await db.status_checks.find({}, {"_id": 0}).to_list(1000)
-    
-    # Convert ISO string timestamps back to datetime objects
-    for check in status_checks:
-        if isinstance(check['timestamp'], str):
-            check['timestamp'] = datetime.fromisoformat(check['timestamp'])
-    
-    return status_checks
-
-# Include the router in the main app
-app.include_router(api_router)
-
-app.add_middleware(
-    CORSMiddleware,
-    allow_credentials=True,
-    allow_origins=os.environ.get('CORS_ORIGINS', '*').split(','),
-    allow_methods=["*"],
-    allow_headers=["*"],
-)
 
 # Configure logging
 logging.basicConfig(
@@ -84,6 +32,229 @@ logging.basicConfig(
 )
 logger = logging.getLogger(__name__)
 
+
+# Health check
+@api_router.get("/")
+async def root():
+    return {"message": "BuildFlow API is running", "status": "healthy"}
+
+
+@api_router.get("/health")
+async def health_check():
+    ollama_status = await ai_service.check_ollama_connection()
+    return {
+        "api": "healthy",
+        "ollama": "connected" if ollama_status else "disconnected"
+    }
+
+
+# Projects endpoints
+@api_router.get("/projects", response_model=List[Project])
+async def get_projects():
+    """Get all projects"""
+    try:
+        projects = await database.get_projects()
+        return projects
+    except Exception as e:
+        logger.error(f"Error fetching projects: {e}")
+        raise HTTPException(status_code=500, detail=str(e))
+
+
+@api_router.post("/projects", response_model=Project)
+async def create_project(project_data: ProjectCreate):
+    """Create a new project"""
+    try:
+        # Get template if specified
+        code = ""
+        if project_data.template_id:
+            template = await database.get_template(project_data.template_id)
+            if template:
+                code = template.code
+        
+        # Create project
+        project = Project(
+            name=project_data.name,
+            description=project_data.description,
+            code=code
+        )
+        
+        created_project = await database.create_project(project)
+        
+        # Create initial conversation
+        initial_message = Message(
+            role="assistant",
+            content="Hi! I'm your AI assistant. Tell me what you'd like to build, and I'll help you create it."
+        )
+        conversation = Conversation(
+            project_id=created_project.id,
+            messages=[initial_message]
+        )
+        await database.create_conversation(conversation)
+        
+        return created_project
+    except Exception as e:
+        logger.error(f"Error creating project: {e}")
+        raise HTTPException(status_code=500, detail=str(e))
+
+
+@api_router.get("/projects/{project_id}", response_model=Project)
+async def get_project(project_id: str):
+    """Get a specific project"""
+    project = await database.get_project(project_id)
+    if not project:
+        raise HTTPException(status_code=404, detail="Project not found")
+    return project
+
+
+@api_router.put("/projects/{project_id}", response_model=Project)
+async def update_project(project_id: str, update_data: ProjectUpdate):
+    """Update a project"""
+    update_dict = {k: v for k, v in update_data.dict().items() if v is not None}
+    
+    if not update_dict:
+        raise HTTPException(status_code=400, detail="No data to update")
+    
+    updated_project = await database.update_project(project_id, update_dict)
+    if not updated_project:
+        raise HTTPException(status_code=404, detail="Project not found")
+    
+    return updated_project
+
+
+@api_router.delete("/projects/{project_id}")
+async def delete_project(project_id: str):
+    """Delete a project"""
+    success = await database.delete_project(project_id)
+    if not success:
+        raise HTTPException(status_code=404, detail="Project not found")
+    return {"message": "Project deleted successfully"}
+
+
+# Chat endpoints
+@api_router.post("/chat", response_model=ChatResponse)
+async def chat_with_ai(request: ChatRequest):
+    """Send a message to AI assistant"""
+    try:
+        # Get project and current code
+        project = await database.get_project(request.project_id)
+        if not project:
+            raise HTTPException(status_code=404, detail="Project not found")
+        
+        # Get conversation history
+        conversation = await database.get_conversation(request.project_id)
+        history = [msg.dict() for msg in conversation.messages] if conversation else []
+        
+        # Save user message
+        user_message = Message(role="user", content=request.message)
+        await database.add_message(request.project_id, user_message)
+        
+        # Get AI response
+        ai_response = await ai_service.chat_with_ai(
+            message=request.message,
+            conversation_history=history,
+            current_code=project.code
+        )
+        
+        # Save AI message
+        ai_message = Message(role="assistant", content=ai_response)
+        await database.add_message(request.project_id, ai_message)
+        
+        return ChatResponse(
+            response=ai_response,
+            updated_code=None,
+            suggestions=None
+        )
+        
+    except HTTPException:
+        raise
+    except Exception as e:
+        logger.error(f"Error in chat: {e}")
+        raise HTTPException(status_code=500, detail=str(e))
+
+
+@api_router.get("/chat/history/{project_id}")
+async def get_chat_history(project_id: str):
+    """Get chat history for a project"""
+    conversation = await database.get_conversation(project_id)
+    if not conversation:
+        return {"messages": []}
+    return {"messages": conversation.messages}
+
+
+# Code endpoints
+@api_router.get("/code/{project_id}")
+async def get_code(project_id: str):
+    """Get current code for a project"""
+    project = await database.get_project(project_id)
+    if not project:
+        raise HTTPException(status_code=404, detail="Project not found")
+    return {"code": project.code}
+
+
+@api_router.put("/code/{project_id}")
+async def update_code(project_id: str, code_data: dict):
+    """Update code for a project"""
+    code = code_data.get("code", "")
+    updated_project = await database.update_project(project_id, {"code": code})
+    if not updated_project:
+        raise HTTPException(status_code=404, detail="Project not found")
+    return {"message": "Code updated successfully", "code": updated_project.code}
+
+
+@api_router.post("/code/generate")
+async def generate_code(request: CodeGenerateRequest):
+    """Generate code from a prompt"""
+    try:
+        code = await ai_service.generate_code(request.prompt, request.context)
+        return {"code": code}
+    except Exception as e:
+        logger.error(f"Error generating code: {e}")
+        raise HTTPException(status_code=500, detail=str(e))
+
+
+# Templates endpoints
+@api_router.get("/templates", response_model=List[Template])
+async def get_templates():
+    """Get all templates"""
+    try:
+        templates = await database.get_templates()
+        return templates
+    except Exception as e:
+        logger.error(f"Error fetching templates: {e}")
+        raise HTTPException(status_code=500, detail=str(e))
+
+
+@api_router.get("/templates/{template_id}", response_model=Template)
+async def get_template(template_id: str):
+    """Get a specific template"""
+    template = await database.get_template(template_id)
+    if not template:
+        raise HTTPException(status_code=404, detail="Template not found")
+    return template
+
+
+# Include the router in the main app
+app.include_router(api_router)
+
+app.add_middleware(
+    CORSMiddleware,
+    allow_credentials=True,
+    allow_origins=["*"],
+    allow_methods=["*"],
+    allow_headers=["*"],
+)
+
+
+@app.on_event("startup")
+async def startup_event():
+    """Initialize database with default data"""
+    logger.info("Starting BuildFlow API...")
+    await database.initialize_templates()
+    logger.info("Database initialized")
+
+
 @app.on_event("shutdown")
-async def shutdown_db_client():
-    client.close()
+async def shutdown_event():
+    """Cleanup on shutdown"""
+    logger.info("Shutting down BuildFlow API...")
+    database.client.close()

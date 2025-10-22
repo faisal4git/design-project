@@ -249,6 +249,7 @@ app.add_middleware(
 async def startup_event():
     """Initialize database with default data"""
     logger.info("Starting BuildFlow API...")
+    database.initialize()
     await database.initialize_templates()
     logger.info("Database initialized")
 
